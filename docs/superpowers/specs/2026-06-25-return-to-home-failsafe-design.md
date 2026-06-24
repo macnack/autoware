@@ -116,7 +116,11 @@ CANCEL:
 - **Automatic comms-loss trigger** — a watchdog on a configurable operator-heartbeat topic + timeout that fires `return_home` (and, for a true failsafe, requests autonomous engage) when the link drops. This is the motivating scenario but is explicitly a follow-up; v1 ships the manual trigger and the home/map/plan machinery it needs.
 - Auto-capture of home at mission/SLAM start (v1 uses an explicit **Set Home**).
 - Multiple/named home poses; persistence across runs.
-- Dynamic-obstacle avoidance during the return beyond what the global costmap provides (local costmap tuning is backlog item 4).
+- **Dynamic-obstacle avoidance during the return — future requirement, not v1.** v1 plans
+  over the static SLAM costmap only (no local costmap / no moving-obstacle reaction). A future
+  version must avoid dynamic obstacles on the way home (local costmap + obstacle layers from a
+  live sensing/perception source, and Nav2 controller/recovery behaviours). Tracked with
+  `BACKLOG.md` item 4 (real-vehicle costmap / local costmap).
 - Any change to the Teach & Repeat (breadcrumb-retrace) feature.
 
 ## 9. Open implementation decisions (resolve in the plan)
