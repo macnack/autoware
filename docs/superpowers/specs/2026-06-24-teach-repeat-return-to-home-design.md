@@ -64,7 +64,7 @@ All follow the package's established **pure core + thin ROS node + gtest** patte
   - `~/abort_return` — abort an in-progress RTH (safe-stop + revert).
 - **Publishes:**
   - `~/status` (`TaughtRouteState`) — recording flag, breadcrumb_count, route_length_m, has_route, home_pose, return_active, return_result.
-  - `~/markers` (`visualization_msgs/MarkerArray`) — breadcrumb polyline + home marker, mirroring the existing debug-marker style.
+  - `~/debug` (`TaughtRouteDebug`), `~/events` (latched `std_msgs/String`), `~/markers` (`visualization_msgs/MarkerArray`) — observability suite, detailed in §9.
 
 ### 4.3 `nav2_navigate_through_poses_bridge` (new) + `cmd_vel_to_control_bridge` (new)
 - **`nav2_navigate_through_poses_bridge`:** action client for Nav2 `NavigateThroughPoses`. On `return_home`, takes the reversed+flipped waypoint list and sends the goal. Tracks feedback/result; reports progress and terminal status (succeeded / aborted / canceled) back to `route_recorder_node`.
@@ -74,6 +74,7 @@ All follow the package's established **pure core + thin ROS node + gtest** patte
 
 ### 4.4 `autoware_nav2_offroad_msgs` additions
 - `TaughtRouteState.msg`: `bool recording`, `uint32 breadcrumb_count`, `float64 route_length_m`, `bool has_route`, `geometry_msgs/Pose home_pose`, `bool return_active`, `uint8 return_result` (NONE/IN_PROGRESS/SUCCEEDED/ABORTED/FAILED).
+- `TaughtRouteDebug.msg`: the machine-readable debug counterpart (see §9.3).
 - Services start as `std_srvs/Trigger`; promote to custom srv only if a richer request/response is needed.
 
 ### 4.5 `OffroadModePanel` (rviz) extension
@@ -124,9 +125,39 @@ ABORT / FAILURE (operator abort, Nav2 abort, or no-progress timeout):
 - **`RouteRecorderCore` gtest:** drop-policy distance/heading thresholds; reverse+flip heading correctness; empty/single-breadcrumb/degenerate routes; route_length computation.
 - **Node smoke tests:** recording start/stop populates status; markers published; service responses.
 - **Bridge tests:** Twist→Control conversion math (bicycle model, zero-speed); action goal construction from waypoint list.
-- **Scenario script** mirroring `offroad_goal_scenario.py`: drive a short out-and-back in sim, record, trigger RTH, assert the vehicle returns within a position/heading tolerance of home and stops.
+- **Scenario script** mirroring `offroad_goal_scenario.py`: drive a short out-and-back in sim, record, trigger RTH, assert the vehicle returns within a position/heading tolerance of home and stops; capture the §9.6 rosbag for inspection.
 
-## 9. Out of scope (v1 / YAGNI)
+## 9. Debugging & observability
+
+Follows the conventions already established in `autoware_nav2_offroad` (see `DEBUGGING.md`): structured loggers, an events stream, a debug topic, RViz markers, an RViz status panel, and a rosbag preset. The Teach & Repeat feature plugs into all of these.
+
+### 9.1 Loggers (RCLCPP, structured)
+- **State transitions** logged at `INFO` on every change, with before→after: recording started/stopped, route cleared, home captured (with pose), RTH requested, operation-mode entered/left `REMOTE`, RTH succeeded/aborted/failed.
+- **Per-breadcrumb** logged at `DEBUG` (rate-limited via `RCLCPP_DEBUG_THROTTLE`): index, pose, and which trigger fired (distance vs. heading).
+- **Pre-condition failures** logged at `WARN` with the specific reason (no route, recording still active, localization unhealthy, Nav2 lifecycle inactive).
+- **Nav2 action** feedback (distance remaining / current waypoint) logged at `DEBUG` throttled; terminal result at `INFO`/`ERROR`.
+- **Bridge** logs at `WARN` (throttled) on zero-speed steering fallback or `v≈0` division guard, and at `ERROR` if `/cmd_vel` is stale while RTH is active.
+- A node-wide `verbose`/`debug` parameter gates the high-rate `DEBUG` logs without rebuilding.
+
+### 9.2 Events stream
+- `route_recorder_node` publishes `~/events` (latched `std_msgs/String`, mirroring the mode manager's pattern): a human-readable line on every significant event (RECORDING_STARTED, HOME_SET, RECORDING_STOPPED, ROUTE_CLEARED, RTH_REQUESTED, REMOTE_ENGAGED, RTH_SUCCEEDED, RTH_ABORTED, RTH_FAILED). Each event is also emitted as an RCLCPP log so a single rosbag or console capture tells the whole story.
+
+### 9.3 Debug topic
+- `~/debug` (`TaughtRouteDebug.msg`, new in `autoware_nav2_offroad_msgs`): breadcrumb_count, route_length_m, distance_since_last_breadcrumb_m, heading_since_last_breadcrumb_deg, last_drop_trigger (DISTANCE/HEADING), return_active, current_waypoint_index, distance_to_home_m, cmd_vel_age_s, operation_mode. Intended for plotting (PlotJuggler / `ros2 topic echo`) and as the machine-readable counterpart to `~/events`.
+
+### 9.4 RViz markers
+- Extend `~/markers` (`visualization_msgs/MarkerArray`): the taught breadcrumb polyline, a distinct **home** marker, and during RTH the **reversed+flipped waypoint list** and the **current target waypoint** highlighted — so the planned return corridor and the U-turn are visible before and during execution.
+
+### 9.5 RViz panel
+- The `OffroadModePanel` status section (extended in §4.5) doubles as a live debug view: recording state, breadcrumb count, route length, home-set flag, RTH state/result, current waypoint, distance-to-home, and `cmd_vel` liveness — reusing the guard-panel layout already added for the mode manager.
+
+### 9.6 Rosbag preset
+- Extend `debug_record.launch.xml` with an RTH topic set: `~/status`, `~/debug`, `~/events`, `~/markers`, `/cmd_vel`, `input/external/control_cmd`, the Nav2 action feedback/status topics, `/localization/kinematic_state`, and the operation-mode state — a one-command capture for post-run analysis of a teach+return session.
+
+### 9.7 Docs
+- Add an RTH section to `DEBUGGING.md`: what each topic/log means, how to read a U-turn in the markers, common failure signatures (Nav2 abort, no-progress timeout, stale cmd_vel, pre-condition rejection), and the rosbag-replay workflow.
+
+## 10. Out of scope (v1 / YAGNI)
 
 - Disk persistence, named/multiple routes, route editing.
 - Forward "repeat" of the taught path (only the reverse Return-To-Home is implemented).
@@ -134,7 +165,7 @@ ABORT / FAILURE (operator abort, Nav2 abort, or no-progress timeout):
 - Auto-retry and automatic fallback triggering.
 - Folding RTH into `autoware_scenario_selector` (the existing OFFROAD-goal scenario path is intentionally not used, since Nav2 drives directly).
 
-## 10. Open implementation decisions (resolve in the plan)
+## 11. Open implementation decisions (resolve in the plan)
 
 1. **One node vs. two** for the Nav2 action client and the cmd_vel→Control bridge.
 2. Exact **operation-mode transition** calls/services used to enter/leave `REMOTE`, and how they interact with `vehicle_cmd_gate` engage state.
